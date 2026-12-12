@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Сверка Excel-файлов</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/fuse.js@7.0.0/dist/fuse.min.js"></script>
+<script>tailwind.config={theme:{extend:{fontFamily:{sans:['"IBM Plex Sans"','system-ui','sans-serif']},colors:{ink:'#12202B',brand:'#0E7490'}}}}</script>
+<style>
+ body{background:#F2F4F6;color:#12202B;font-feature-settings:"tnum"}
+ .zone{transition:background .15s,border-color .15s}
+ .zone.drag{background:#E0F2F7;border-color:#0E7490}
+ th{position:sticky;top:0;background:#E7ECEF;z-index:1}
+ tr.bad td{background:#FDE4E4}
+ :focus-visible{outline:2px solid #0E7490;outline-offset:2px}
+</style>
+</head>
+<body class="font-sans antialiased">
+<div class="max-w-6xl mx-auto px-4 py-8">
+
+<header class="mb-6">
+  <h1 class="text-2xl font-semibold">Сверка и суммирование Excel-файлов</h1>
+  <p class="text-slate-600 mt-1">Сравните основной список с данными из десятков дочерних файлов — с учётом опечаток и разного написания.</p>
+</header>
+
+<div class="flex items-start gap-3 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 mb-6 text-sm text-emerald-900">
+  <svg class="w-5 h-5 mt-0.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+  <p><b>Файлы не покидают ваш компьютер.</b> Вся обработка выполняется в браузере, данные не отправляются на сервер.</p>
+</div>
+
+<section class="grid md:grid-cols-2 gap-4 mb-6">
+  <div>
+    <h2 class="font-medium mb-2">1. Основной файл</h2>
+    <label id="zoneMain" class="zone flex flex-col items-center justify-center text-center h-36 rounded-lg border-2 border-dashed border-slate-300 bg-white cursor-pointer px-4">
+      <input id="inMain" type="file" accept=".xlsx,.xls,.csv" class="sr-only">
+      <span class="font-medium">Перетащите файл сюда</span>
+      <span class="text-sm text-slate-500">или нажмите, чтобы выбрать · .xlsx, .xls, .csv</span>
+    </label>
+    <p id="mainInfo" class="text-sm mt-2 text-slate-600">Файл не выбран</p>
+  </div>
+  <div>
+    <h2 class="font-medium mb-2">2. Дочерние файлы <span class="text-slate-500 font-normal">(до 100)</span></h2>
+    <label id="zoneKids" class="zone flex flex-col items-center justify-center text-center h-36 rounded-lg border-2 border-dashed border-slate-300 bg-white cursor-pointer px-4">
+      <input id="inKids" type="file" accept=".xlsx,.xls,.csv" multiple class="sr-only">
+      <span class="font-medium">Перетащите файлы сюда</span>
+      <span class="text-sm text-slate-500">можно выбрать сразу много · .xlsx, .xls, .csv</span>
+    </label>
+    <div class="flex items-center justify-between text-sm mt-2 text-slate-600">
+      <span id="kidsInfo">Файлы не выбраны</span>
+      <button id="clearKids" class="text-brand hover:underline hidden">Очистить список</button>
+    </div>
+    <ul id="kidsList" class="text-sm mt-1 max-h-24 overflow-auto divide-y divide-slate-200 bg-white rounded border border-slate-200 hidden"></ul>
+  </div>
+</section>
+
+<section class="rounded-lg bg-white border border-slate-200 p-4 mb-6">
+  <h2 class="font-medium mb-3">3. Настройки</h2>
+  <div class="grid md:grid-cols-3 gap-4 items-end">
+    <label class="block text-sm">Столбец с названием
+      <input id="colName" list="headers" value="Наименование" class="mt-1 w-full rounded border border-slate-300 px-3 py-2">
+    </label>
+    <label class="block text-sm">Столбец с количеством
+      <input id="colQty" list="headers" value="Количество" class="mt-1 w-full rounded border border-slate-300 px-3 py-2">
+    </label>
+    <label class="block text-sm">Порог точности совпадения: <b id="thrVal">85%</b>
+      <input id="thr" type="range" min="50" max="100" value="85" class="mt-2 w-full accent-cyan-700">
+    </label>
+  </div>
+  <datalist id="headers"></datalist>
+  <p class="text-xs text-slate-500 mt-2">Названия столбцов ищутся в каждом файле без учёта регистра. Чем ниже порог, тем больше похожих строк попадёт в сумму — проверяйте столбец «Детали».</p>
+  <div class="mt-4 flex items-center gap-3">
+    <button id="run" class="rounded bg-brand text-white px-5 py-2 font-medium hover:bg-cyan-800 disabled:opacity-40 disabled:cursor-not-allowed" disabled>Сверить</button>
+    <span id="hint" class="text-sm text-slate-500">Загрузите основной и хотя бы один дочерний файл</span>
+  </div>
+  <div id="progWrap" class="mt-4 hidden">
+    <div class="flex justify-between text-sm mb-1"><span id="progText"></span><span id="progPct"></span></div>
+    <div class="h-2 rounded bg-slate-200 overflow-hidden"><div id="progBar" class="h-full bg-brand" style="width:0%"></div></div>
+  </div>
+  <ul id="warns" class="mt-3 text-sm text-amber-800 list-disc pl-5"></ul>
+</section>
+
+<section id="results" class="hidden">
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+    <div id="seg" class="inline-flex rounded border border-slate-300 bg-white overflow-hidden text-sm">
+      <button data-v="all" class="px-4 py-2">Все строки</button>
+      <button data-v="diff" class="px-4 py-2 border-l border-slate-300">Только с расхождениями</button>
+      <button data-v="nf" class="px-4 py-2 border-l border-slate-300">Не найдено в дочерних</button>
+    </div>
+    <button id="dl" class="rounded border border-brand text-brand px-4 py-2 text-sm font-medium hover:bg-cyan-50">Скачать результат в Excel (.xlsx)</button>
+  </div>
+  <p id="stats" class="text-sm text-slate-600 mb-2"></p>
+  <div class="overflow-auto max-h-[70vh] rounded-lg border border-slate-200 bg-white">
+    <table class="w-full text-sm">
+      <thead><tr class="text-left">
+        <th class="px-3 py-2 font-semibold">Наименование (Основной)</th>
+        <th class="px-3 py-2 font-semibold text-right">Количество (Основной)</th>
+        <th class="px-3 py-2 font-semibold text-right">Сумма из дочерних</th>
+        <th class="px-3 py-2 font-semibold text-right">Разница</th>
+        <th class="px-3 py-2 font-semibold">Детали сопоставления</th>
+      </tr></thead>
+      <tbody id="tbody" class="divide-y divide-slate-100"></tbody>
+    </table>
+  </div>
+  <p class="text-xs text-slate-500 mt-2">В Excel выгружаются строки, которые сейчас показаны в таблице.</p>
+</section>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const EPS = 1e-9;
+let mainFile = null, kids = [], rows = [], view = 'all';
+
+const norm = s => String(s ?? '').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/g, ' ').trim();
+const num = v => {
+  if (typeof v === 'number') return v;
+  const n = parseFloat(String(v ?? '').replace(/[\s\u00a0]/g, '').replace(',', '.').replace(/[^0-9.\-]/g, ''));
+  return isNaN(n) ? 0 : n;
+};
+const fmt = n => Number.isInteger(n) ? n.toLocaleString('ru-RU') : n.toLocaleString('ru-RU', { maximumFractionDigits: 4 });
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const tick = () => new Promise(r => setTimeout(r, 0));
+
+function lev(a, b) {
+  if (a === b) return 1;
+  const m = a.length, n = b.length;
+  if (!m || !n) return 0;
+  let prev = Array.from({ length: n + 1 }, (_, i) => i), cur = new Array(n + 1);
+  for (let i = 1; i <= m; i++) {
+    cur[0] = i;
+    for (let j = 1; j <= n; j++)
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    [prev, cur] = [cur, prev];
+  }
+  return 1 - prev[n] / Math.max(m, n);
+}
+
+async function readWb(f) {
+  const buf = await f.arrayBuffer();
+  if (/\.csv$/i.test(f.name)) {
+    let t = new TextDecoder('utf-8').decode(buf);
+    if (t.includes('\uFFFD')) t = new TextDecoder('windows-1251').decode(buf);
+    const first = t.split(/\r?\n/)[0] || '';
+    const FS = [';', '\t', ','].map(d => [d, first.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
+    return XLSX.read(t, { type: 'string', FS });
+  }
+  return XLSX.read(buf, { type: 'array' });
+}
+
+function sheetRows(wb) {
+  return wb.SheetNames.map(sn => ({ sn, a: XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: '' }) }));
+}
+
+function extract(wb, nc, qc) {
+  const out = []; let found = false;
+  const N = norm(nc), Q = norm(qc);
+  for (const { sn, a } of sheetRows(wb)) {
+    let hi = -1, ni = -1, qi = -1;
+    for (const loose of [false, true]) {
+      for (let r = 0; r < Math.min(a.length, 30) && hi < 0; r++) {
+        const h = a[r].map(norm);
+        const f = w => h.findIndex(c => c && (loose ? c.includes(w) || w.includes(c) : c === w));
+        const n = f(N), q = f(Q);
+        if (n >= 0 && q >= 0 && n !== q) { hi = r; ni = n; qi = q; }
+      }
+      if (hi >= 0) break;
+    }
+    if (hi < 0) continue;
+    found = true;
+    for (let r = hi + 1; r < a.length; r++) {
+      const name = String(a[r][ni] ?? '').trim();
+      if (!name) continue;
+      out.push({ name, n: norm(name), qty: num(a[r][qi]) });
+    }
+  }
+  return { items: out, found };
+}
+
+function setProgress(text, p) {
+  $('progWrap').classList.remove('hidden');
+  $('progText').textContent = text;
+  $('progPct').textContent = Math.round(p * 100) + '%';
+  $('progBar').style.width = p * 100 + '%';
+}
+
+/* ---------- загрузка ---------- */
+function bindZone(zone, input, handler) {
+  ['dragenter', 'dragover'].forEach(e => zone.addEventListener(e, ev => { ev.preventDefault(); zone.classList.add('drag'); }));
+  ['dragleave', 'drop'].forEach(e => zone.addEventListener(e, ev => { ev.preventDefault(); zone.classList.remove('drag'); }));
+  zone.addEventListener('drop', ev => handler([...ev.dataTransfer.files]));
+  input.addEventListener('change', () => { handler([...input.files]); input.value = ''; });
+}
+const okExt = f => /\.(xlsx|xls|csv)$/i.test(f.name);
+
+bindZone($('zoneMain'), $('inMain'), async files => {
+  const f = files.filter(okExt)[0];
+  if (!f) return;
+  mainFile = f;
+  $('mainInfo').textContent = 'Файл: ' + f.name;
+  try {
+    const wb = await readWb(f), set = new Set();
+    sheetRows(wb).forEach(({ a }) => a.slice(0, 10).forEach(r => r.forEach(c => { if (typeof c === 'string' && c.trim()) set.add(c.trim()); })));
+    $('headers').innerHTML = [...set].slice(0, 80).map(h => `<option value="${esc(h)}">`).join('');
+  } catch (e) { $('mainInfo').textContent = 'Не удалось прочитать ' + f.name; mainFile = null; }
+  updateRun();
+});
+
+bindZone($('zoneKids'), $('inKids'), files => {
+  const room = 100 - kids.length;
+  const add = files.filter(okExt).filter(f => !kids.some(k => k.name === f.name && k.size === f.size));
+  if (add.length > room) alert('Максимум 100 дочерних файлов. Лишние пропущены.');
+  kids.push(...add.slice(0, Math.max(room, 0)));
+  renderKids();
+});
+
+function renderKids() {
+  const n = kids.length;
+  $('kidsInfo').textContent = n ? `Загружено файлов: ${n}` : 'Файлы не выбраны';
+  $('clearKids').classList.toggle('hidden', !n);
+  $('kidsList').classList.toggle('hidden', !n);
+  $('kidsList').innerHTML = kids.map((f, i) =>
+    `<li class="flex justify-between items-center px-2 py-1"><span class="truncate">${esc(f.name)}</span><button data-i="${i}" class="text-slate-400 hover:text-red-600 px-2" aria-label="Удалить файл">✕</button></li>`).join('');
+  updateRun();
+}
+$('kidsList').addEventListener('click', e => { const i = e.target.dataset.i; if (i !== undefined) { kids.splice(+i, 1); renderKids(); } });
+$('clearKids').onclick = () => { kids = []; renderKids(); };
+$('thr').oninput = e => $('thrVal').textContent = e.target.value + '%';
+
+function updateRun() {
+  const ok = mainFile && kids.length;
+  $('run').disabled = !ok;
+  $('hint').textContent = ok ? '' : 'Загрузите основной и хотя бы один дочерний файл';
+}
+
+/* ---------- расчёт ---------- */
+$('run').onclick = async () => {
+  const nc = $('colName').value.trim(), qc = $('colQty').value.trim();
+  if (!nc || !qc) return alert('Укажите названия обоих столбцов.');
+  const acc = +$('thr').value / 100;
+  $('run').disabled = true; $('warns').innerHTML = ''; $('results').classList.add('hidden');
+  const warns = [];
+  try {
+    const total = kids.length + 1;
+    setProgress('Чтение основного файла…', 0);
+    const main = extract(await readWb(mainFile), nc, qc);
+    if (!main.found) throw new Error(`В основном файле не найдены столбцы «${nc}» и «${qc}».`);
+
+    const pool = [];
+    for (let i = 0; i < kids.length; i++) {
+      setProgress(`Чтение файлов: ${i + 1} из ${kids.length} — ${kids[i].name}`, (i + 1) / total * 0.5);
+      await tick();
+      try {
+        const r = extract(await readWb(kids[i]), nc, qc);
+        if (!r.found) warns.push(`«${kids[i].name}»: столбцы не найдены, файл пропущен.`);
+        r.items.forEach(it => pool.push({ ...it, file: kids[i].name }));
+      } catch (e) { warns.push(`«${kids[i].name}»: не удалось прочитать файл.`); }
+    }
+
+    setProgress('Подготовка поиска…', 0.5); await tick();
+    const exact = new Map();
+    pool.forEach((it, i) => { if (!exact.has(it.n)) exact.set(it.n, []); exact.get(it.n).push(i); });
+    const fuse = new Fuse(pool.map((p, i) => ({ n: p.n, i })), {
+      keys: ['n'], includeScore: true, ignoreLocation: true,
+      threshold: Math.min(0.7, 1 - acc + 0.1)
+    });
+
+    rows = [];
+    for (let k = 0; k < main.items.length; k++) {
+      const it = main.items[k], cand = new Set(exact.get(it.n) || []);
+      if (it.n) fuse.search(it.n, { limit: 60 }).forEach(r => cand.add(r.item.i));
+      const matches = [];
+      for (const ci of cand) {
+        const c = pool[ci], sim = lev(it.n, c.n);
+        if (sim + EPS >= acc) matches.push({ file: c.file, name: c.name, qty: c.qty, sim });
+      }
+      matches.sort((a, b) => b.sim - a.sim);
+      const sum = matches.reduce((s, m) => s + m.qty, 0);
+      rows.push({ name: it.name, qty: it.qty, sum, diff: Math.round((it.qty - sum) * 1e6) / 1e6, matches });
+      if (k % 15 === 0) { setProgress(`Сопоставление: ${k + 1} из ${main.items.length}`, 0.5 + (k / main.items.length) * 0.5); await tick(); }
+    }
+    setProgress('Готово', 1);
+    view = 'all'; render();
+    $('results').classList.remove('hidden');
+  } catch (e) { alert(e.message || 'Ошибка при обработке файлов'); }
+  $('warns').innerHTML = warns.map(w => `<li>${esc(w)}</li>`).join('');
+  $('run').disabled = false;
+};
+
+/* ---------- результаты ---------- */
+const filtered = () => rows.filter(r => view === 'all' ? true : view === 'diff' ? Math.abs(r.diff) > EPS : !r.matches.length);
+
+function detailsHtml(r) {
+  if (!r.matches.length) return '<span class="text-slate-400">Совпадений нет</span>';
+  const li = r.matches.map(m => `<li><span class="text-slate-500">${esc(m.file)}</span> — «${esc(m.name)}» × ${fmt(m.qty)} <span class="text-slate-400">(${Math.round(m.sim * 100)}%)</span></li>`).join('');
+  return r.matches.length > 3
+    ? `<details><summary class="cursor-pointer text-brand">Совпадений: ${r.matches.length}</summary><ul class="mt-1 space-y-0.5">${li}</ul></details>`
+    : `<ul class="space-y-0.5">${li}</ul>`;
+}
+
+function render() {
+  document.querySelectorAll('#seg button').forEach(b => {
+    const on = b.dataset.v === view;
+    b.className = 'px-4 py-2 ' + (b.dataset.v !== 'all' ? 'border-l border-slate-300 ' : '') + (on ? 'bg-brand text-white' : 'hover:bg-slate-50');
+  });
+  const list = filtered();
+  $('tbody').innerHTML = list.map(r => `<tr class="${Math.abs(r.diff) > EPS ? 'bad' : ''} align-top">
+    <td class="px-3 py-2">${esc(r.name)}</td>
+    <td class="px-3 py-2 text-right">${fmt(r.qty)}</td>
+    <td class="px-3 py-2 text-right">${fmt(r.sum)}</td>
+    <td class="px-3 py-2 text-right font-medium">${fmt(r.diff)}</td>
+    <td class="px-3 py-2">${detailsHtml(r)}</td></tr>`).join('') ||
+    '<tr><td colspan="5" class="px-3 py-8 text-center text-slate-500">Нет строк для этого фильтра</td></tr>';
+  const bad = rows.filter(r => Math.abs(r.diff) > EPS).length, nf = rows.filter(r => !r.matches.length).length;
+  $('stats').textContent = `Показано ${list.length} из ${rows.length} · с расхождениями: ${bad} · не найдено в дочерних: ${nf}`;
+}
+$('seg').onclick = e => { if (e.target.dataset.v) { view = e.target.dataset.v; render(); } };
+
+$('dl').onclick = () => {
+  const list = filtered();
+  const aoa = [['Наименование (Основной)', 'Количество (Основной)', 'Сумма из дочерних', 'Разница', 'Детали сопоставления']];
+  list.forEach(r => aoa.push([r.name, r.qty, r.sum, r.diff,
+    r.matches.map(m => `${m.file}: «${m.name}» × ${m.qty} (${Math.round(m.sim * 100)}%)`).join('\n')]));
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  if (list.length) {
+    // Живые формулы: Разница = B - C (значение кэшируется в v для просмотрщиков без пересчёта)
+    list.forEach((r, i) => { const n = i + 2; ws['D' + n] = { t: 'n', v: r.diff, f: `B${n}-C${n}` }; });
+    const last = list.length + 1, tot = last + 1;
+    const sumOf = k => list.reduce((s, r) => s + r[k], 0);
+    ws['A' + tot] = { t: 's', v: 'ИТОГО' };
+    ws['B' + tot] = { t: 'n', v: sumOf('qty'), f: `SUM(B2:B${last})` };
+    ws['C' + tot] = { t: 'n', v: sumOf('sum'), f: `SUM(C2:C${last})` };
+    ws['D' + tot] = { t: 'n', v: sumOf('diff'), f: `SUM(D2:D${last})` };
+    ws['!ref'] = `A1:E${tot}`;
+  }
+  ws['!cols'] = [{ wch: 40 }, { wch: 20 }, { wch: 20 }, { wch: 12 }, { wch: 80 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Сверка');
+  XLSX.writeFile(wb, 'результат_сверки.xlsx');
+};
+</script>
+</body>
+</html>
